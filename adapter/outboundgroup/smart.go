@@ -947,21 +947,15 @@ func (s *Smart) selectProxies(metadata *C.Metadata, proxies []C.Proxy) ([]C.Prox
 
 	// asynchronously update expired cache (stale-while-revalidate)
 	refreshUnwrapCache := func(isUDP bool) {
-		names, _ := computeFreshSingleFlight(isUDP)
+		names, weights := computeFreshSingleFlight(isUDP)
 		if len(names) == 0 {
 			return
 		}
+		// 必须经过 filterProxies（含封禁过滤、AllowedWeight 淘汰与 eff 延迟因子排序），
+		// 否则直接落盘的原始顺序会在下次命中 Unwrap 缓存（weights==nil）时跳过排序，
+		// 把延迟因子排序架空并重新选中慢节点/被封节点。
 		allProxies := s.GetProxies(true)
-		proxyByName := make(map[string]C.Proxy, len(allProxies))
-		for _, p := range allProxies {
-			proxyByName[p.Name()] = p
-		}
-		resultProxies := make([]C.Proxy, 0, len(names))
-		for _, name := range names {
-			if p, ok := proxyByName[name]; ok {
-				resultProxies = append(resultProxies, p)
-			}
-		}
+		resultProxies := s.filterProxies(metadata, wildcardTarget, names, weights, allProxies, maxSelected, isUDP)
 		if len(resultProxies) > 0 {
 			s.store.StoreUnwrapResult(s.Name(), s.configName, metadata.SmartTarget, asnNumber, metadata.WildcardTarget, resultProxies)
 		}
