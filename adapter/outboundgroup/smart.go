@@ -618,15 +618,15 @@ func (s *Smart) Proxies() []C.Proxy {
 	return s.GetProxies(false)
 }
 
-// smartDelayFactor 把组健康检查延迟换算成 [0.35, 1] 的乘子。
+// smartDelayFactor 把组健康检查延迟换算成 [0.25, 1] 的乘子。
 //
-// 800ms 的时间常数让 30ms≈0.96、300ms≈0.69、1000ms≈0.29(夹到 0.35)、再慢也是 0.35 ——
-// 下限存在的理由: 延迟高不等于吞吐差(实测两者负相关), 只该让它在排序里退一档,
-// 不该像 weight.go 那样在 2000ms 之后彻底失去区分度。
+// 350ms 的时间常数让 100ms≈0.75、150ms≈0.65、313ms≈0.41、≥485ms 夹到 0.25 ——
+// 既能让 117ms 的低延迟新节点（基准 0.65）压过 313ms 的慢老节点（权重 0.85），
+// 又不会让新节点轻易把 150ms 的优质老节点挤掉，同时保留下限避免彻底失去区分度。
 func smartDelayFactor(delayMs uint16) float64 {
-	f := math.Exp(-float64(delayMs) / 800)
-	if f < 0.35 {
-		return 0.35
+	f := math.Exp(-float64(delayMs) / 350)
+	if f < 0.25 {
+		return 0.25
 	}
 	return f
 }
@@ -724,8 +724,8 @@ func (s *Smart) filterProxies(metadata *C.Metadata, wildcardTarget string, names
 		case hasWeight:
 			eff = w * smartDelayFactor(delayMs)
 		case delayMs > 0:
-			// 冷启动入场: 中性基准 0.5 乘延迟因子, 能参与竞争但压不过高权重的老节点。
-			eff = 0.5 * smartDelayFactor(delayMs)
+			// 冷启动入场: 基准 0.65 乘延迟因子, 117ms 新节点可压过 313ms 慢老节点, 但压不过 150ms 优质老节点。
+			eff = 0.65 * smartDelayFactor(delayMs)
 		}
 		// 权重与测速延迟都拿不到 ⇒ eff 保持 0: 排在最后, 但仍留在候选里当最后兜底。
 		candidates = append(candidates, candidateEff{proxy: proxy, eff: eff, index: i})
