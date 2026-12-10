@@ -498,6 +498,10 @@ func (s *Smart) WrapConnWithMetric(c C.Conn, proxy C.Proxy, metadata *C.Metadata
 	var firstWriteErr atomic.TypedValue[error]
 	var firstReadErr atomic.TypedValue[error]
 	var firstReadLatency atomic.Int64
+	var observedReadErr atomic.TypedValue[error]
+	var observedWriteErr atomic.TypedValue[error]
+
+	c = callback.NewErrorCallBackConn(c, &observedReadErr, &observedWriteErr)
 
 	if N.NeedHandshake(c) {
 		c = callback.NewFirstWriteCallBackConn(c, func(err error) {
@@ -517,6 +521,7 @@ func (s *Smart) WrapConnWithMetric(c C.Conn, proxy C.Proxy, metadata *C.Metadata
 	return s.registerClosureMetricsCallback(
 		c, proxy, metadata, connectTime,
 		&firstReadLatency, &firstReadErr, &firstWriteErr,
+		&observedReadErr, &observedWriteErr,
 	)
 }
 
@@ -524,12 +529,16 @@ func (s *Smart) WrapPacketConnWithMetric(pc C.PacketConn, proxy C.Proxy, metadat
 	pc.AppendToChains(s)
 
 	var udpLatency atomic.Int64
+	var observedReadErr atomic.TypedValue[error]
+	var observedWriteErr atomic.TypedValue[error]
+
+	pc = callback.NewErrorCallBackPacketConn(pc, &observedReadErr, &observedWriteErr)
 
 	pc = callback.NewFirstReadCallBackPacketConn(pc, func(latency int64) {
 		udpLatency.Store(latency)
 	})
 
-	return s.registerPacketClosureMetricsCallback(pc, proxy, metadata, connectTime, &udpLatency)
+	return s.registerPacketClosureMetricsCallback(pc, proxy, metadata, connectTime, &udpLatency, &observedReadErr, &observedWriteErr)
 }
 
 func (s *Smart) Set(name string) error {
@@ -1823,7 +1832,7 @@ func (s *Smart) recordConnectionStats(metadata *C.Metadata, proxy C.Proxy,
 	}
 }
 
-func (s *Smart) registerClosureMetricsCallback(c C.Conn, proxy C.Proxy, metadata *C.Metadata, connectTime int64, firstReadLatency *atomic.Int64, firstReadErr *atomic.TypedValue[error], firstWriteErr *atomic.TypedValue[error]) C.Conn {
+func (s *Smart) registerClosureMetricsCallback(c C.Conn, proxy C.Proxy, metadata *C.Metadata, connectTime int64, firstReadLatency *atomic.Int64, firstReadErr *atomic.TypedValue[error], firstWriteErr *atomic.TypedValue[error], observedReadErr *atomic.TypedValue[error], observedWriteErr *atomic.TypedValue[error]) C.Conn {
 	return callback.NewCloseCallbackConn(c, func() {
 		tracker := statistic.DefaultManager.Get(metadata.UUID)
 		if tracker != nil {
@@ -1836,7 +1845,13 @@ func (s *Smart) registerClosureMetricsCallback(c C.Conn, proxy C.Proxy, metadata
 
 			latency := firstReadLatency.Load()
 			readErr := firstReadErr.Load()
+			if err := observedReadErr.Load(); err != nil {
+				readErr = err
+			}
 			writeErr := firstWriteErr.Load()
+			if err := observedWriteErr.Load(); err != nil {
+				writeErr = err
+			}
 
 			var tcpStats *tcpstats.Stats
 			if trackerConn, ok := tracker.(net.Conn); ok {
@@ -1852,6 +1867,13 @@ func (s *Smart) registerClosureMetricsCallback(c C.Conn, proxy C.Proxy, metadata
 				} else {
 					closeErr = readErr
 				}
+			} else if writeErr != nil && writeErr != io.EOF {
+				closeErr = writeErr
+			}
+
+			// 组主动因降级关闭的连接不计入二次传输失败
+			if metadata.SmartBlock == "degraded" {
+				closeErr = nil
 			}
 
 			if closeErr != nil {
@@ -1864,7 +1886,7 @@ func (s *Smart) registerClosureMetricsCallback(c C.Conn, proxy C.Proxy, metadata
 	})
 }
 
-func (s *Smart) registerPacketClosureMetricsCallback(pc C.PacketConn, proxy C.Proxy, metadata *C.Metadata, connectTime int64, udpLatency *atomic.Int64) C.PacketConn {
+func (s *Smart) registerPacketClosureMetricsCallback(pc C.PacketConn, proxy C.Proxy, metadata *C.Metadata, connectTime int64, udpLatency *atomic.Int64, observedReadErr *atomic.TypedValue[error], observedWriteErr *atomic.TypedValue[error]) C.PacketConn {
 	return callback.NewCloseCallbackPacketConn(pc, func() {
 		tracker := statistic.DefaultManager.Get(metadata.UUID)
 		if tracker != nil {
@@ -1875,8 +1897,19 @@ func (s *Smart) registerPacketClosureMetricsCallback(pc C.PacketConn, proxy C.Pr
 			maxUploadRate := info.MaxUploadRate.Load()
 			maxDownloadRate := info.MaxDownloadRate.Load()
 
+			closeErr := observedReadErr.Load()
+			if closeErr == nil {
+				closeErr = observedWriteErr.Load()
+			}
+			if metadata.SmartBlock == "degraded" {
+				closeErr = nil
+			}
+			if closeErr != nil {
+				s.markNodeFailure(metadata, proxy.Name(), true, true, 3)
+			}
+
 			go s.recordConnectionStats(metadata, proxy, connectTime, udpLatency.Load(),
-				uploadTotal, downloadTotal, maxUploadRate, maxDownloadRate, connectionDuration, nil, nil)
+				uploadTotal, downloadTotal, maxUploadRate, maxDownloadRate, connectionDuration, nil, closeErr)
 			return
 		}
 	})
