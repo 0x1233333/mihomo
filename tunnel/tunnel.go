@@ -670,6 +670,9 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 		var rematchRule C.Rule
 	GetRules:
 		for _, rule := range getRules(metadata) {
+			if !IsAdBlockEnabled() && rule.Payload() == "smart-adblock" {
+				continue
+			}
 			if matched, ada := rule.Match(metadata, helper); matched {
 				adapter, ok := proxies[ada]
 				if !ok {
@@ -713,6 +716,7 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 					continue
 				}
 
+				RecordAdBlockMatch(metadata, adapter, rule)
 				return adapter, rule, nil
 			}
 		}
