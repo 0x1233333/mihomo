@@ -133,7 +133,13 @@ profile: # 存储 select 选择记录
 # Tun 配置
 tun:
   enable: false
-  stack: system # gvisor/mixed/mips
+  stack: mips # gvisor/mixed/system
+  # 系统 DNS 配置方式
+  # - disabled，不设置系统 DNS
+  # - native，将 tun 地址设为系统 DNS
+  # - hijack，在 native 基础上额外拦截发往其他网卡的 53 端口流量（Windows 需 strict-route，Linux 需 auto-redirect）
+  # - 置空，和旧行为一致，Windows 和 Linux 在启用 auto-route 默认 hijack，否则 disabled；macOS 默认 disabled
+  # dns-mode: hijack 
   dns-hijack:
     - 0.0.0.0:53 # 需要劫持的 DNS
   # auto-detect-interface: true # 自动识别出口网卡
@@ -144,6 +150,7 @@ tun:
   auto-redirect: false # 自动配置 iptables 以重定向 TCP 连接。仅支持 Linux。带有 auto-redirect 的 auto-route 现在可以在路由器上按预期工作，无需干预。
   # strict-route: true # 将所有连接路由到 tun 来防止泄漏，但你的设备将无法其他设备被访问
   # disable-icmp-forwarding: true # 禁用 ICMP 转发，防止某些情况下的 ICMP 环回问题，ping 将不会显示真实的延迟
+  # congestion-controller: cubic # TCP congestion controller: cubic, reno, bbr, or bbr3; only effective on mips
   route-address-set: # 将指定规则集中的目标 IP CIDR 规则添加到防火墙, 不匹配的流量将绕过路由, 仅支持 Linux，且需要 nftables，`auto-route` 和 `auto-redirect` 已启用。
     - ruleset-1
     - ruleset-2
@@ -407,20 +414,22 @@ proxies: # socks5
     server: server
     port: 44046
     psk: yourpsk
-    # version: 4 # support 1/2/3/4/5
-    # udp: true # support UDP on version 3/4/5
-    # reuse: false # v4/5 only
+    # userkey: per-user-client-id # v6 only; sent as the Snell ClientID
+    # version: 4 # support 1/2/3/4/5/6
+    # udp: true # support UDP on version 3/4/5/6
+    # reuse: false # v4/5/6 only
+    # mode: default # v6 only, default / unshaped / unsafe-raw, must match the server
     # obfs-opts:
-    #   mode: http # or tls/shadow-tls/restls/jls
+    #   mode: http # or tls/shadow-tls/restls/jls (http/tls are not available on v6)
 
   - name: "snell-shadow-tls"
     type: snell
     server: server
     port: 44046
     psk: yourpsk
-    # version: 4 # support 1/2/3/4/5
-    # udp: true # support UDP on version 3/4/5
-    # reuse: false # v4/5 only
+    # version: 4 # support 1/2/3/4/5/6
+    # udp: true # support UDP on version 3/4/5/6
+    # reuse: false # v4/5/6 only
     # client-fingerprint: chrome
     obfs-opts:
       mode: shadow-tls
@@ -434,7 +443,7 @@ proxies: # socks5
     server: server
     port: 44046
     psk: yourpsk
-    # version: 4 # support 1/2/3/4/5
+    # version: 4 # support 1/2/3/4/5/6
     # client-fingerprint: chrome
     obfs-opts:
       mode: restls
@@ -447,7 +456,7 @@ proxies: # socks5
     server: server
     port: 44046
     psk: yourpsk
-    # version: 4 # support 1/2/3/4/5
+    # version: 4 # support 1/2/3/4/5/6
     # client-fingerprint: chrome
     obfs-opts:
       mode: jls
@@ -585,8 +594,13 @@ proxies: # socks5
     port: 443
     udp: true
     tls: true
-    # mux: true # relay+mtls when tls is also true
-    # sni: relay.example.com
+    # mux: true # with tls enabled and ws disabled, this selects relay+mtls
+    # ws: true # enables WebSocket; combine with tls/mux for relay+wss/mws/mwss
+    # ws-opts:
+    #   path: /ws # GOST default; set to match the listener's ws.path
+    #   headers:
+    #     Host: relay.example.com
+    # sni: relay.example.com # optional; defaults to ws-opts.headers.Host, or server if absent
     # username: user
     # password: pass
     # client-fingerprint: chrome
@@ -1041,6 +1055,8 @@ proxies: # socks5
     xhttp-opts:
       path: "/"
       host: xxx.com
+      # max-receive-buffer-per-stream: 0 # Bytes; 0 keeps the HTTP/2 library default. HTTP/2 only.
+      # Larger windows may improve high-bandwidth/high-latency downloads but increase memory use and loaded latency.
       # mode: "stream-one" # Available: "stream-one", "stream-up" or "packet-up"
       # headers:
       #   X-Forwarded-For: ""
@@ -1070,6 +1086,7 @@ proxies: # socks5
       #   h-keep-alive-period: 0
       # download-settings:
       #   ## xhttp part
+      #   max-receive-buffer-per-stream: 8388608 # 8 MiB; omitted inherits above, explicit 0 restores the library default.
       #   path: "/"
       #   host: xxx.com
       #   headers:
@@ -1294,7 +1311,7 @@ proxies: # socks5
     # reserved: [209,98,59]
     # persistent-keepalive: 0
     # ip-stack:
-    #   mode: auto # options: auto, gvisor, mips; auto uses gVisor when compiled in and mihomo IP stack (MIPS) otherwise
+    #   mode: auto # options: auto, mips, gvisor; auto uses mihomo IP stack (MIPS), gvisor needs compiled with -tags with_gvisor
     #   congestion-controller: cubic # TCP congestion controller: cubic, reno, bbr, or bbr3; ignored by gVisor
     # 一个出站代理的标识。当值不为空时，将使用指定的 proxy 发出连接
     # dialer-proxy: "ss1"
@@ -1348,6 +1365,9 @@ proxies: # socks5
     type: tailscale
     # hostname: mihomo # Tailscale 设备名，默认由 tsnet 处理
     # auth-key: tskey-auth-xxxx # 可选；不填写时首次启动会输出交互式登录 URL
+    # 也可填写不会过期的 OAuth client secret，此时必须配置 advertise-tags；
+    # 生成的 auth key 默认为 ephemeral，可追加参数：tskey-client-xxxx?ephemeral=false&preauthorized=true
+    # advertise-tags: [tag:mihomo] # 可选；注册时申请的 ACL tags
     # control-url: https://controlplane.tailscale.com # 可选；自定义 Headscale/Tailscale control server
     # state-dir: ./tailscale # tsnet 状态目录，默认 tailscale
     # ephemeral: false # 是否作为 ephemeral node 登录，默认 false
@@ -1373,7 +1393,7 @@ proxies: # socks5
     # mtu: 1400 # optional local MTU override; cannot exceed the controller MTU
     # physical-mtu: 1432 # optional ZeroTier UDP payload MTU (510-10324; default 1432)
     # ip-stack:
-    #   mode: auto # options: auto, gvisor, mips; auto uses gVisor when compiled in and mihomo IP stack (MIPS) otherwise
+    #   mode: auto # options: auto, mips, gvisor; auto uses mihomo IP stack (MIPS), gvisor needs compiled with -tags with_gvisor
     #   congestion-controller: cubic # TCP congestion controller: cubic, reno, bbr, or bbr3; ignored by gVisor
     # primary-port: 0 # primary UDP port; 0 selects an available port
     # secondary-port: 0 # second UDP port; 0 selects an available port, -1 disables it
@@ -1494,7 +1514,7 @@ proxies: # socks5
     # mtu: 1500
     udp: true
     # ip-stack:
-    #   mode: auto # options: auto, gvisor, mips; auto uses gVisor when compiled in and mihomo IP stack (MIPS) otherwise
+    #   mode: auto # options: auto, mips, gvisor; auto uses mihomo IP stack (MIPS), gvisor needs compiled with -tags with_gvisor
     #   congestion-controller: cubic # TCP congestion controller: cubic, reno, bbr, or bbr3; ignored by gVisor
     # 一个出站代理的标识。当值不为空时，将使用指定的 proxy 发出连接
     # dialer-proxy: "ss1"
@@ -1513,7 +1533,7 @@ proxies: # socks5
     mtu: 1280
     udp: true
     # ip-stack:
-    #   mode: auto # options: auto, gvisor, mips; auto uses gVisor when compiled in and mihomo IP stack (MIPS) otherwise
+    #   mode: auto # options: auto, mips, gvisor; auto uses mihomo IP stack (MIPS), gvisor needs compiled with -tags with_gvisor
     #   congestion-controller: cubic # TCP congestion controller: cubic, reno, bbr, or bbr3; ignored by gVisor
     # 一个出站代理的标识。当值不为空时，将使用指定的 proxy 发出连接
     # dialer-proxy: "ss1"
@@ -1551,7 +1571,7 @@ proxies: # socks5
     udp: true
     network: h2
     # ip-stack:
-    #   mode: auto # options: auto, gvisor, mips; auto uses gVisor when compiled in and mihomo IP stack (MIPS) otherwise
+    #   mode: auto # options: auto, mips, gvisor; auto uses mihomo IP stack (MIPS), gvisor needs compiled with -tags with_gvisor
     #   congestion-controller: cubic # TCP congestion controller: cubic, reno, bbr, or bbr3; ignored by gVisor
     # 一个出站代理的标识。当值不为空时，将使用指定的 proxy 发出连接
     # dialer-proxy: "ss1"
@@ -1649,6 +1669,59 @@ proxies: # socks5
     password: password
     private-key: path
 
+  # 注意，Tsubasa 出站仅支持 Streams TCP 和 UDP（ wire v2，参考 v313.34 独立实现 ）
+  # 对接原版服务端时，请使用 tsubasa-tun -mode server 并开启 -streams（配置文件中设置 streams = true）
+  # 原版 tsubasa-server 仅支持固定目标的 UDP 转发，不支持 Streams，无法与此出站配合使用
+  - name: tsubasa
+    type: tsubasa
+    server: example.com
+    port: 15300
+    password: "<请替换为两端一致的随机长密码>"
+    udp: true
+    paths: 1 # 每个方向同时承载流量的路径上限，范围 1 到 16。握手和探测期间可能使用更多端口
+    # also: ["2001:db8::1", "192.0.2.10:15301"] # 同一服务器的其他地址。省略端口时，首连使用配置的端口，随后使用服务端通告的端口
+    # servers: ["backup.example.com:15300"] # 共享密码的独立备用服务器。切换服务器后，已有流需重新建立
+    # keepalive: 15s # 0 关闭定时保活。QUIC 外观下，配置值大于等于 15s 时使用 27s
+    # hop: 15m # 定期换连接并恢复流。QUIC 外观默认 15m，其他模式默认关闭，0 关闭
+    mtu: 1452 # 外层 UDP 负载上限，范围 508 到 65507，QUIC 外观至少 1250
+    # window: auto # 可指定需要避开的 IPv4 总包长范围，如 "340-560"，长度包含 IP 和 UDP 头
+    # policy: auto # auto 自动选择，padup 向上填充，split 对 UDP 数据报分片
+    # calibrate: true # 发现特定包长持续丢失时重新校准，可能更新手动设置的范围
+    # calibrate-sizes: [64, 128, 256, 512, 896, 1152, 1400] # 初始探测的 UDP 负载长度示例，单位为字节
+    # calibrate-min: 48 # 探测长度下限
+    # calibrate-max: 1452 # 探测长度上限，默认取 mtu，实际探测还受路径 MTU 限制
+    # calibrate-repeat: 3 # 每种长度的初始探测次数
+    # calibrate-timeout: 600ms # 每轮等待响应的时间
+    # calibrate-interval: 5m # 定期重新校准的基准间隔
+    # pmtu: true # 校准时同时探测可通过的最大包长
+    # conn-window: 32M # 总接收窗口，至少 256K。窗口和缓冲区使用 K、M、G（二进制）
+    # stream-window: 8M # 单流接收窗口。默认从总窗口的 1/4 起，最多增至 1/2，手动设置时以该值为上限
+    # stream-send-buffer: 8M # 每条流的发送缓冲区
+    # max-rate: 100M # 流发送总速率，计入 IP 和 UDP 头，单位为 bit/s，支持 k、M、G（十进制），默认不限速
+    # tail-repair: true # 关闭后仅在发现丢包时发送流修复包
+    # reorder: true # 接收端重排 UDP 数据报。客户端使用多路径时始终重排
+    # reorder-hold: 40ms # 等待缺失数据报的时间
+    # reorder-depth: 256 # 重排深度，向上取整到 2 的幂
+    # cc: true # 让 UDP 数据报走流内拥塞控制，建议两端同时设置
+    fec: false # UDP 纠错，需两端开启。支持时优先使用滑动窗口纠错
+    # 以下参数仅用于与旧版对端协商的分组纠错
+    # fec-gen: 16 # 每组源包数，范围 1 到 1024，短头模式至多 256
+    # fec-flush: 25ms # 未满一组时最多等待的时间
+    # fec-min: 0 # 请求对端每组至少发送的修复包数，0 自动调节
+    # fec-max: 16 # 请求对端每组发送的修复包数上限，默认与 fec-gen 相同
+    # fec-target: 0.001 # 期望本端收到的数据报经恢复后的丢失比例
+    # fec-adapt: 2s # 根据接收情况调整冗余请求的间隔
+    # harq: true # 双方均开启时，可请求额外修复包
+    # 默认使用原始 UDP。obfs 和 look 只能选择一种
+    # obfs: true
+    # obfs-prefix: none # none 或 tls，tls 只添加 TLS 记录头
+    # autotune: 5m # 开启 obfs 时，定期比较两种前缀的丢包情况
+    # look: quic
+    # look-name: www.cloudflare.com # QUIC 外观握手优先使用的域名，默认从候选站点选择
+    # hello: browser # 第一次就使用双密钥 ClientHello，之后根据服务端响应自动选择
+    # rests: true # QUIC 空闲且没有打开的流时暂停保活，按需恢复会话
+    # dialer-proxy: proxy # 上游代理需支持 UDP
+
   # mieru
   - name: mieru
     type: mieru
@@ -1666,28 +1739,30 @@ proxies: # socks5
     # 一个 base64 字符串用于微调网络行为
     # traffic-pattern: ""
 
-  # sudoku
+  # sudoku，v1 与 v2 共用：出站填写 server-key 即为 v2，不填为 v1
   - name: sudoku
     type: sudoku
     server: server_ip/domain # 1.2.3.4 or domain
     port: 443 
-    key: "<client_key>" # 如果你使用sudoku生成的ED25519密钥对，请填写密钥对中的私钥，否则填入和服务端相同的uuid
-    aead-method: chacha20-poly1305 # 可选：chacha20-poly1305、aes-128-gcm、none（不建议；none 不提供 AEAD 保护）
-    padding-min: 2 # 最小填充率（0-100）
-    padding-max: 7 # 最大填充率（0-100，必须 >= padding-min）
-    table-type: prefer_ascii    # 可选值：prefer_ascii、prefer_entropy、up_ascii_down_entropy、up_entropy_down_ascii
-    # custom-table: xpxvvpvv    # 可选，自定义字节布局，必须包含2个x、2个p、4个v，可随意组合；只对 entropy 方向生效
-    # custom-tables: ["xpxvvpvv", "vxpvxvvp"] # 可选，自定义字节布局列表（x/v/p），非空时覆盖 custom-table
-    # multiplex: "off" # 可选：off（默认）、auto（仅复用 HTTPMask 底层连接）、on（在原始 TCP 或 HTTPMask 上启用 Sudoku 单会话多目标 mux）
-    # 推荐：使用 httpmask 对象统一管理 HTTPMask 相关字段：
+    key: "<client_key>" # v1：sudoku 生成的 ED25519 密钥对的私钥，或与服务端相同的 uuid；v2：用户私钥（mihomo generate sudoku-v2-user 的 PrivateKey）
+    # server-key: "<server_public_key>" # 仅 v2：服务端公钥（mihomo generate sudoku-v2-keypair 的 PublicKey），填写即为 v2
+    aead-method: chacha20-poly1305 # 仅 v1：chacha20-poly1305、aes-128-gcm、none（不建议；none 不提供 AEAD 保护）
+    # padding-rate: 0 # v1 与 v2 通用：填充率，0-1，默认 0。每次写入在 0 到该值之间随机取一个填充概率
+    # udp-mode: "on" # 仅 v2：on（默认，UDP 走原生 UDP/QUIC）、off（UDP 也走 TCP 会话）、force（TCP 与 UDP 都走原生 UDP/QUIC）
+    # conns: 2 # 仅 v2：会话池大小，默认 2
+    table-type: prefer_ascii # v1：prefer_ascii、prefer_entropy、up_ascii_down_entropy、up_entropy_down_ascii；v2：只能 prefer_ascii 或 prefer_entropy，整条会话统一
+    # custom-table: xpxvvpvv    # 仅 v1：自定义字节布局，必须包含2个x、2个p、4个v，可随意组合；只对 entropy 方向生效
+    # custom-tables: ["xpxvvpvv", "vxpvxvvp"] # 仅 v1：自定义字节布局列表（x/v/p），非空时覆盖 custom-table
+    # multiplex: "off" # 仅 v1：off（默认）、auto（仅复用 HTTPMask 底层连接）、on（在原始 TCP 或 HTTPMask 上启用 Sudoku 单会话多目标 mux）
+    # 推荐：使用 httpmask 对象统一管理 HTTPMask 相关字段（v1 默认开启；v2 写出本项且未 disable 时才开启，且只认 disable、tls、host）：
     httpmask:
       disable: false # true 禁用所有 HTTP 伪装/隧道
-      mode: legacy # 可选：legacy（默认）、stream（split-stream）、poll、auto（先 stream 再 poll）、ws（WebSocket 隧道）
+      mode: legacy # 仅 v1：legacy（默认）、stream（split-stream）、poll、auto（先 stream 再 poll）、ws（WebSocket 隧道）
       # tls: true # 可选：按需开启 HTTPS/WSS
-      # host: "" # 可选：覆盖 Host/SNI（支持 example.com 或 example.com:443）；仅在 mode 为 stream/poll/auto/ws 时生效
-      # path-root: "" # 可选：HTTP 隧道端点一级路径前缀（双方需一致），例如 "aabbcc" 或 "/aabbcc/" => /aabbcc/session、/aabbcc/stream、/aabbcc/api/v1/upload、/aabbcc/ws
-      # multiplex: "off" # 兼容旧配置；设置时优先于顶层 multiplex
-    enable-pure-downlink: false # 可选：false=带宽优化下行；true=纯 Sudoku 下行
+      # host: "" # 可选：覆盖 Host/SNI（支持 example.com 或 example.com:443）；v1 仅在 mode 为 stream/poll/auto/ws 时生效，v2 只影响域名，实际仍连 server:port
+      # path-root: "" # 仅 v1：HTTP 隧道端点一级路径前缀（双方需一致），例如 "aabbcc" 或 "/aabbcc/" => /aabbcc/session、/aabbcc/stream、/aabbcc/api/v1/upload、/aabbcc/ws
+      # multiplex: "off" # 仅 v1：兼容旧配置；设置时优先于顶层 multiplex
+    enable-pure-downlink: false # 仅 v1：false=带宽优化下行；true=纯 Sudoku 下行
 
   # anytls
   - name: anytls
@@ -1741,6 +1816,34 @@ proxies: # socks5
     # max-connections: 8 # Maximum connections. Conflict with max-streams.
     # min-streams: 5 # Minimum multiplexed streams in a connection before opening a new connection. Conflict with max-streams.
     # max-streams: 0 # Maximum multiplexed streams in a connection before opening a new connection. Conflict with max-connections and min-streams.
+
+  # naive
+  - name: "naive"
+    type: naive
+    server: proxy.example.com
+    port: 443
+    username: username
+    password: password
+  #   protocol: https # 默认 https，也支持 http 和 quic。
+  #   udp: true # 允许路由选择此节点转发 UDP，需同时开启 udp-over-tcp。两项默认均为 false。
+  #   udp-over-tcp: true # 通过 CONNECT 流转发 UDP，服务端需支持 UoT。
+  #   udp-over-tcp-version: 1 # 可选 1、2，默认 1。
+  #   sni: proxy.example.com # 可选。保留 server 作为实际解析、拨号地址。
+  #   ech-opts: # 仅适用于 https 和 quic，开启后必须成功协商 ECH。
+  #     enable: true
+  #     # config: "..." # Base64 编码的 ECHConfigList。省略时查询代理域名的 HTTPS 记录。
+  #     # query-server-name: ech.example.com # 仅覆盖 ECH 查询名，默认使用 sni，未填 sni 时使用 server。
+  #   idle-timeout: 600 # 流空闲上限，单位为秒，Android 默认 300。每分钟检查一次，已过期或已轮换的隧道上限缩短为 1/10。
+  #   tunnel-timeout: 1800 # HTTPS 和 QUIC 隧道分区的轮换周期，单位为秒，Android 默认 600。到期后下一次拨号轮换，已有流可继续使用。
+  #   # 两项均可省略，0 使用默认值。ca 留空使用 Chrome Root Store，填写 PEM 内容可替换信任根。
+  #   ca: |
+  #     -----BEGIN CERTIFICATE-----
+  #     ...
+  #     -----END CERTIFICATE-----
+  #   insecure-concurrency: 2 # 可选。增加并发隧道数会降低流量分析防护。
+  #   extra-headers: "X-Example: value\r\nX-Other: value"
+  #   ip-version: dual
+  #   dialer-proxy: "proxy-group"
 
 # dns 出站会将请求劫持到内部 dns 模块，所有请求均在内部处理
   - name: "dns-out"
@@ -2125,6 +2228,12 @@ listeners:
     # proxy: proxy # 如果不为空则直接将该入站流量交由指定 proxy 处理 (当 proxy 不为空时，这里的 proxy 名称必须合法，否则会出错)
     password: vlmpIPSyHH6f4S8WVPdRIHIlzmB+GIRfoH3aNJ/t9Gg=
     cipher: 2022-blake3-aes-256-gcm
+    # users: # 多用户，匹配到的用户名可用于 IN-USER 规则，仅支持 AEAD 加密及 2022-blake3-aes-* 加密
+    #        # 2022-blake3-aes-*: 上方 password 为服务端 PSK，此处为用户 PSK，客户端密码填写 "服务端PSK:用户PSK"
+    #        # AEAD 加密: 上方 password 需留空，客户端密码直接填写此处的密码
+    #        # 注意: AEAD 加密的数据包中不含用户标识，服务端需对每个包逐个尝试所有用户的密码，UDP 处理开销随用户数线性增长（且无效包会尝试全部用户），用户较多时请使用 2022-blake3-aes-*
+    #   username1: 6NNH4wlU1Sg+r8uILmCzg9qogjbKGDh/RXT7SYwFx1g=
+    #   username2: 9x0ZrXIZTB5+nwF4QzF+Rn4KfJ2kchNm74aOYhZ+8Sg=
     # simple-obfs:
     #   enable: false # 设置为true时开启
     #   mode: http # Available: http, tls
@@ -2188,10 +2297,11 @@ listeners:
     listen: 0.0.0.0
     # routing-mark: 0 # 为监听socket设置routing-mark（仅支持linux）
     psk: your-password
-    version: 4 # 支持 1/2/3/4/5
+    version: 4 # 支持 1/2/3/4/5/6
     udp: true # UDP over TCP tunnel，默认 true
+    # mode: default # 仅 v6：default / unshaped / unsafe-raw，需与客户端一致；v6 的 psk 长度须为 12 到 255 字节
     # obfs-opts:
-    #   mode: http # 可选：http / tls
+    #   mode: http # 可选：http / tls（v6 不支持，配置时会报错）
     #   host: bing.com
     # shadow-tls:
     #   enable: false # 设置为true时开启
@@ -2571,6 +2681,37 @@ listeners:
     # allow-insecure: false # 是否允许不开启tls加密（注意：仅用于有 nginx, caddy 前置的情况）
     # padding-scheme: "" # https://github.com/anytls/anytls-go/blob/main/docs/protocol.md#cmdupdatepaddingscheme
 
+  # 注意，Tsubasa 入站仅接收 Streams TCP 和 UDP，同一端口自动识别普通 UDP、obfs 和 QUIC 外观
+  # 原版 tsubasa-tun 客户端仅传输 IP 包，tsubasa-client 仅转发 UDP 负载，均不支持 Streams，无法使用此入站
+  # yamabiko 客户端需在 [streams] 下设置 tcp = true 和 udp = true
+  - name: tsubasa-in
+    type: tsubasa
+    listen: 0.0.0.0
+    port: 15300 # 多端口示例 "15300-15307"。各端口共享会话，可向客户端通告最多 64 个端口
+    password: "<请替换为两端一致的随机长密码>"
+    # users: # users 和 peers 合计最多 64 条凭据，可与共享 password 并用，密码不能重复
+    #   alice: "<请替换为 alice 的密码>"
+    #   bob: "<请替换为 bob 的密码>"
+    # peers: # 同名用户可以同时使用多个密码。轮换完成后，用条目内的 refuse 单独停用旧密码
+    #   - username: carol
+    #     password: "<请替换为 carol 的旧密码>"
+    #     refuse: "旧密码已停用"
+    #   - username: carol
+    #     password: "<请替换为 carol 的新密码>"
+    # refuse: # 按用户名拒绝 users 和 peers 中该用户的所有密码，原因不能为空
+    #   bob: "账号已停用"
+    mtu: 1452
+    # idle: 2m # 普通会话的空闲超时。可恢复的会话最多保留 24h
+    # 休眠会话共用 64 MiB 的估算内存预算。超出预算或会话数达到上限时，优先回收较久未活动的会话
+    # conn-window: 64M # 每个连接的总接收窗口，服务端默认 64 MiB
+    # max-rate: 100M # 本监听器所有客户端共享的流发送速率，默认不限速
+    # window、policy、stream-window、stream-send-buffer、tail-repair 和 reorder 相关选项同出站
+    fec: false # fec-gen、fec-flush、fec-min、fec-max、fec-target、fec-adapt、harq 同出站
+    # cc: true # 让 UDP 数据报走流内拥塞控制
+    # obfs-prefix: tls # 指定 obfs 回包前缀，默认 none
+    # look-site: auto # 默认使用已认证客户端的 SNI 和端口 443，也可指定 "example.com:443"
+    # 站点采样和普通 QUIC 回落均通过 INNER 转发，访问由路由规则控制。设为 none 可关闭两者
+
   - name: mieru-in-1
     type: mieru
     port: 10818 # 支持使用ports格式，例如200,302 or 200,204,401-429,501-503
@@ -2582,32 +2723,35 @@ listeners:
       username2: password2
     # 一个 base64 字符串用于微调网络行为
     # traffic-pattern: ""
-    # 如果开启，且客户端不发送用户提示，代理服务器将拒绝连接
-    # user-hint-is-mandatory: false
+    # user-hint-is-mandatory: false # 已废弃
+    # 在上行和下行同时空闲这个秒数后，关闭底层TCP连接。最小值为60。
+    # tcp-idle-timeout: 1800
 
+  # sudoku，v1 与 v2 共用：入站填写 users 即为 v2，不填为 v1
   - name: sudoku-in-1
     type: sudoku
-    port: 8443 # 仅支持单端口
+    port: 8443 # 仅支持单端口；v2 还会在同一端口监听原生 UDP
     listen: 0.0.0.0
     # routing-mark: 0 # 为监听socket设置routing-mark（仅支持linux）
-    key: "<server_key>" # 如果你使用sudoku生成的ED25519密钥对，此处是密钥对中的公钥，当然，你也可以仅仅使用任意uuid充当key
-    aead-method: chacha20-poly1305 # 可选：chacha20-poly1305、aes-128-gcm、none（不建议；none 不提供 AEAD 保护）
-    padding-min: 1 # 最小填充率（0-100）
-    padding-max: 15 # 最大填充率（0-100，必须 >= padding-min）
-    table-type: prefer_ascii # 可选值：prefer_ascii、prefer_entropy、up_ascii_down_entropy、up_entropy_down_ascii
-    # custom-table: xpxvvpvv # 可选，自定义字节布局，必须包含2个x、2个p、4个v，可随意组合；只对 entropy 方向生效
-    # custom-tables: ["xpxvvpvv", "vxpvxvvp"] # 可选，自定义字节布局列表（x/v/p），用于多表轮换；非空时覆盖 custom-table
-    handshake-timeout: 5   # 可选（秒）
-    enable-pure-downlink: false # 可选：false=带宽优化下行；true=纯 Sudoku 下行
-    # 推荐：使用 httpmask 对象统一管理 HTTPMask 相关字段：
+    key: "<server_key>" # v1：sudoku 生成的 ED25519 密钥对的公钥，或任意 uuid；v2：服务端私钥（mihomo generate sudoku-v2-keypair 的 PrivateKey）
+    # users: # 仅 v2：用户列表，写了即为 v2
+    #   - key: "<user_credential>" # 用户凭据（mihomo generate sudoku-v2-user 的 Credential）
+    #     alias: alice # 可选：用户名，用于日志和 IN-USER 规则；默认为 UID 的十六进制
+    aead-method: chacha20-poly1305 # 仅 v1：chacha20-poly1305、aes-128-gcm、none（不建议；none 不提供 AEAD 保护）
+    # padding-rate: 0 # v1 与 v2 通用：填充率，0-1，默认 0。每次写入在 0 到该值之间随机取一个填充概率
+    # udp-mode: "on" # 仅 v2：on（默认，同端口提供原生 UDP）、off、force（只提供原生 UDP，不监听 TCP，仅供 udp-mode: force 的客户端；不能开启 httpmask，fallback 不起作用）
+    table-type: prefer_ascii # v1：prefer_ascii、prefer_entropy、up_ascii_down_entropy、up_entropy_down_ascii；v2 不读此项
+    # custom-table: xpxvvpvv # 仅 v1：自定义字节布局，必须包含2个x、2个p、4个v，可随意组合；只对 entropy 方向生效
+    # custom-tables: ["xpxvvpvv", "vxpvxvvp"] # 仅 v1：自定义字节布局列表（x/v/p），用于多表轮换；非空时覆盖 custom-table
+    handshake-timeout: 5 # 仅 v1，可选（秒）
+    enable-pure-downlink: false # 仅 v1：false=带宽优化下行；true=纯 Sudoku 下行
+    # 推荐：使用 httpmask 对象统一管理 HTTPMask 相关字段（v1 默认开启；v2 写出本项且未 disable 时才开启，且只认 disable）：
     httpmask:
       disable: false # true 禁用所有 HTTP 伪装/隧道
-      mode: legacy # 可选：legacy（默认）、stream（split-stream）、poll、auto（先 stream 再 poll）、ws（WebSocket 隧道）
-      # path-root: "" # 可选：HTTP 隧道端点一级路径前缀（双方需一致），例如 "aabbcc" 或 "/aabbcc/" => /aabbcc/session、/aabbcc/stream、/aabbcc/api/v1/upload、/aabbcc/ws
+      mode: legacy # 仅 v1：legacy（默认）、stream（split-stream）、poll、auto（先 stream 再 poll）、ws（WebSocket 隧道）
+      # path-root: "" # 仅 v1：HTTP 隧道端点一级路径前缀（双方需一致），例如 "aabbcc" 或 "/aabbcc/" => /aabbcc/session、/aabbcc/stream、/aabbcc/api/v1/upload、/aabbcc/ws
     #
-    # fallback: "127.0.0.1:80" # 可选：用于可连接请求的回落转发，可与其他服务共端口
-
-
+    # fallback: "127.0.0.1:80" # 可选：v1 用于可连接请求的回落转发；v2 用于握手失败的连接，可与其他服务共端口
 
   - name: trojan-in-1
     type: trojan
@@ -2792,12 +2936,37 @@ listeners:
     #   dC5jb20AAA==
     #   -----END ECH KEYS-----
 
+  - name: naive-in-1
+    type: naive
+    port: 10823 # 支持多个端口或端口范围，例如 10823,10825-10827
+    listen: 0.0.0.0
+    # routing-mark: 0 # 仅支持 Linux
+    # rule: sub-rule-name1
+    # proxy: DIRECT
+    # 至少配置一个用户，可通过 IN-TYPE,NAIVE 和 IN-USER 匹配入站流量。
+    users:
+      - username: alice
+        password: change-me
+    # 默认仅监听 tcp。tcp 提供 HTTPS（HTTP/2、HTTP/1.1），udp 提供 QUIC（HTTP/3）。
+    # 两种传输均自动识别 UoT v1 和 v2。转发 UDP 目标无需额外监听 udp。
+    # 仅在可信网络中，可只监听 tcp 并省略证书和私钥以使用明文 HTTP/1.1。
+    network: ["tcp", "udp"]
+    certificate: ./server.crt # PEM 内容或文件路径
+    private-key: ./server.key # PEM 内容或文件路径
+    # client-auth-type: require-and-verify # mTLS，配置方式同 trusttunnel
+    # client-auth-cert: ./client-ca.crt
+    # ech-key: ./ech.pem # 由 mihomo generate ech-keypair <明文域名> 生成
+    # congestion-controller: bbr # 仅适用于 QUIC
+    # cwnd: 32
+    # bbr-profile: standard
+
   # 注意，listeners中的tun仅提供给高级用户使用，普通用户应使用顶层配置中的tun
   - name: tun-in-1
     type: tun
     # rule: sub-rule-name1 # 默认使用 rules，如果未找到 sub-rule 则直接使用 rules
     # proxy: proxy # 如果不为空则直接将该入站流量交由指定 proxy 处理 (当 proxy 不为空时，这里的 proxy 名称必须合法，否则会出错)
-    stack: system # gvisor / mixed / mips
+    stack: mips # gvisor / mixed / system
+    # dns-mode: hijack # disabled / native / hijack，为空时采用旧行为
     dns-hijack:
     - 0.0.0.0:53 # 需要劫持的 DNS
     # auto-detect-interface: false # 自动识别出口网卡
@@ -2839,6 +3008,7 @@ listeners:
     # exclude-package: # 排除被路由的 Android 应用包名
     # - com.android.captiveportallogin
     # disable-icmp-forwarding: true # 禁用 ICMP 转发，防止某些情况下的 ICMP 环回问题，ping 将不会显示真实的延迟
+    # congestion-controller: cubic # TCP congestion controller: cubic, reno, bbr, or bbr3; only effective on mips
 # 入口配置与 Listener 等价，传入流量将和 socks,mixed 等入口一样按照 mode 所指定的方式进行匹配处理
 # shadowsocks,vmess 入口配置（传入流量将和 socks,mixed 等入口一样按照 mode 所指定的方式进行匹配处理）
 # ss-config: ss://2022-blake3-aes-256-gcm:vlmpIPSyHH6f4S8WVPdRIHIlzmB+GIRfoH3aNJ/t9Gg=@:23456

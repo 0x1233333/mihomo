@@ -64,7 +64,7 @@ func ParseListener(mapping map[string]any) (C.InboundListener, error) {
 		listener, err = IN.NewTunnel(tunnelOption)
 	case "tun":
 		tunOption := &IN.TunOption{
-			Stack:     C.TunGvisor,
+			Stack:     C.TunMips,
 			DNSHijack: []string{"0.0.0.0:53"}, // default hijack all dns query
 		}
 		err = decoder.Decode(mapping, tunOption)
@@ -147,6 +147,13 @@ func ParseListener(mapping map[string]any) (C.InboundListener, error) {
 			return nil, err
 		}
 		listener, err = IN.NewShadowQuic(shadowQuicOption)
+	case "tsubasa":
+		tsubasaOption := &IN.TsubasaOption{}
+		err = decoder.Decode(mapping, tsubasaOption)
+		if err != nil {
+			return nil, err
+		}
+		listener, err = IN.NewTsubasa(tsubasaOption)
 	case "anytls":
 		anytlsOption := &IN.AnyTLSOption{}
 		err = decoder.Decode(mapping, anytlsOption)
@@ -175,6 +182,13 @@ func ParseListener(mapping map[string]any) (C.InboundListener, error) {
 			return nil, err
 		}
 		listener, err = IN.NewTrustTunnel(trusttunnelOption)
+	case "naive":
+		naiveOption := &IN.NaiveOption{}
+		err = decoder.Decode(mapping, naiveOption)
+		if err != nil {
+			return nil, err
+		}
+		listener, err = IN.NewNaive(naiveOption)
 	default:
 		return nil, fmt.Errorf("unsupport proxy type: %s", proxyType)
 	}

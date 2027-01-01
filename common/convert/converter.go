@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -110,10 +111,95 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
 					hysteria2["password"] = auth
 				}
 			} else if auth := urlHysteria2.User.String(); auth != "" {
-				hysteria2["password"] = auth
+				// URI userinfo is percent-encoded; authentication expects the original bytes.
+				decoded, err := url.PathUnescape(auth)
+				if err != nil {
+					continue
+				}
+				hysteria2["password"] = decoded
 			}
 
 			proxies = append(proxies, hysteria2)
+
+		case "tsubasa":
+			u, err := url.Parse(line)
+			if err != nil || u.Hostname() == "" || u.User == nil {
+				continue
+			}
+			if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
+				continue
+			}
+			password := u.User.Username()
+			if suffix, ok := u.User.Password(); ok {
+				password += ":" + suffix
+			}
+			query := u.Query()
+			if password == "" || query.Get("via") != "" {
+				continue
+			}
+			look := strings.ToLower(query.Get("look"))
+			switch strings.ToLower(query.Get("transport")) {
+			case "", "udp", "faketcp-auto":
+			case "tcp":
+				// Legacy links used tcp/tls for what is now QUIC over UDP.
+				if look == "tls" {
+					look = "quic"
+				}
+			default:
+				continue
+			}
+			tsubasa := map[string]any{
+				"type":     scheme,
+				"server":   u.Hostname(),
+				"port":     u.Port(),
+				"password": password,
+				"udp":      true,
+			}
+			switch strings.ToLower(query.Get("obfs")) {
+			case "", "none":
+			case "tls":
+				if look != "" {
+					continue
+				}
+				// Like yamabiko, let the transport choose the obfs prefix.
+				tsubasa["obfs"] = true
+			default:
+				continue
+			}
+			if look != "" {
+				if look != "quic" {
+					continue
+				}
+				tsubasa["look"] = look
+				if sni := query.Get("sni"); sni != "" {
+					tsubasa["look-name"] = sni
+				}
+				if strings.EqualFold(query.Get("hello"), "browser") {
+					tsubasa["hello"] = "browser"
+				}
+			}
+			if also := query.Get("also"); also != "" {
+				addresses := strings.Split(also, ",")
+				valid := true
+				for _, address := range addresses {
+					if _, err := netip.ParseAddr(address); err != nil {
+						if addr, err := netip.ParseAddrPort(address); err != nil || addr.Port() == 0 {
+							valid = false
+							break
+						}
+					}
+				}
+				if !valid {
+					continue
+				}
+				tsubasa["also"] = addresses
+			}
+			name := u.Fragment
+			if name == "" {
+				name = u.Host
+			}
+			tsubasa["name"] = uniqueName(names, name)
+			proxies = append(proxies, tsubasa)
 
 		case "tuic":
 			// A temporary unofficial TUIC share link standard
@@ -190,14 +276,21 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
 			}
 
 			switch network {
-			case "ws":
+			case "ws", "httpupgrade":
 				headers := make(map[string]any)
 				wsOpts := make(map[string]any)
 
 				headers["User-Agent"] = RandUserAgent()
+				if host := query.Get("host"); host != "" {
+					headers["Host"] = host
+				}
 
 				wsOpts["path"] = query.Get("path")
 				wsOpts["headers"] = headers
+				if network == "httpupgrade" {
+					trojan["network"] = "ws"
+					wsOpts["v2ray-http-upgrade"] = true
+				}
 
 				trojan["ws-opts"] = wsOpts
 
@@ -357,6 +450,10 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
 				headers := make(map[string]any)
 				wsOpts := make(map[string]any)
 				wsOpts["path"] = "/"
+				if network == "httpupgrade" {
+					vmess["network"] = "ws"
+					wsOpts["v2ray-http-upgrade"] = true
+				}
 				if host, ok := values["host"].(string); ok && host != "" {
 					headers["Host"] = host
 				}
@@ -407,7 +504,7 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
 			port := urlSS.Port()
 
 			if port == "" {
-				dcBuf, err := encRaw.DecodeString(urlSS.Host)
+				dcBuf, err := TryDecodeBase64(urlSS.Host)
 				if err != nil {
 					continue
 				}

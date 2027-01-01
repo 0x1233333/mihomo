@@ -2,87 +2,106 @@ package callback
 
 import (
 	"errors"
-	"io"
 	"net"
+	"os"
 
 	"github.com/metacubex/mihomo/common/atomic"
+	"github.com/metacubex/mihomo/common/buf"
 	C "github.com/metacubex/mihomo/constant"
 )
 
-func isTransferError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
-		return false
-	}
-	return true
-}
-
-type errorCallbackConn struct {
+// errorCallBackConn records the first non-nil error of each direction so a
+// connection that dies mid-transfer is not reported as a success.
+// It must not implement the replaceable protocol or SyscallConn: the copy
+// engine would peel it and the record would go blind for the fast paths.
+type errorCallBackConn struct {
 	C.Conn
 	readErr  *atomic.TypedValue[error]
 	writeErr *atomic.TypedValue[error]
 }
 
-func (c *errorCallbackConn) Read(b []byte) (int, error) {
+// our own close and a transient deadline must not be charged to the node
+func isConnectionLifecycle(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+func (c *errorCallBackConn) record(slot *atomic.TypedValue[error], err error) {
+	if err == nil || isConnectionLifecycle(err) {
+		return
+	}
+	slot.CompareAndSwap(nil, err)
+}
+
+func (c *errorCallBackConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if isTransferError(err) && c.readErr != nil && c.readErr.Load() == nil {
-		c.readErr.Store(err)
-	}
+	c.record(c.readErr, err)
 	return n, err
 }
 
-func (c *errorCallbackConn) Write(b []byte) (int, error) {
+func (c *errorCallBackConn) ReadBuffer(buffer *buf.Buffer) error {
+	err := c.Conn.ReadBuffer(buffer)
+	c.record(c.readErr, err)
+	return err
+}
+
+func (c *errorCallBackConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
-	if isTransferError(err) && c.writeErr != nil && c.writeErr.Load() == nil {
-		c.writeErr.Store(err)
-	}
+	c.record(c.writeErr, err)
 	return n, err
 }
 
-func (c *errorCallbackConn) Upstream() any {
+func (c *errorCallBackConn) WriteBuffer(buffer *buf.Buffer) error {
+	err := c.Conn.WriteBuffer(buffer)
+	c.record(c.writeErr, err)
+	return err
+}
+
+func (c *errorCallBackConn) Upstream() any {
 	return c.Conn
 }
 
-func NewErrorCallBackConn(conn C.Conn, readErr, writeErr *atomic.TypedValue[error]) C.Conn {
-	return &errorCallbackConn{
-		Conn:     conn,
-		readErr:  readErr,
-		writeErr: writeErr,
-	}
+func NewErrorCallBackConn(c C.Conn, readErr, writeErr *atomic.TypedValue[error]) C.Conn {
+	return &errorCallBackConn{Conn: c, readErr: readErr, writeErr: writeErr}
 }
 
-type errorCallbackPacketConn struct {
+// errorCallBackPacketConn is the udp counterpart of errorCallBackConn and
+// shares its peel contract. The ICMP refusal of the far side is filtered: it
+// must not be charged to the node.
+type errorCallBackPacketConn struct {
 	C.PacketConn
 	readErr  *atomic.TypedValue[error]
 	writeErr *atomic.TypedValue[error]
 }
 
-func (c *errorCallbackPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	n, addr, err := c.PacketConn.ReadFrom(b)
-	if isTransferError(err) && c.readErr != nil && c.readErr.Load() == nil {
-		c.readErr.Store(err)
+func (c *errorCallBackPacketConn) record(slot *atomic.TypedValue[error], err error) {
+	if err == nil || isConnectionLifecycle(err) || isICMPRefusal(err) {
+		return
 	}
+	slot.CompareAndSwap(nil, err)
+}
+
+func (c *errorCallBackPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, addr, err := c.PacketConn.ReadFrom(b)
+	c.record(c.readErr, err)
 	return n, addr, err
 }
 
-func (c *errorCallbackPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+func (c *errorCallBackPacketConn) WaitReadFrom() (data []byte, put func(), addr net.Addr, err error) {
+	data, put, addr, err = c.PacketConn.WaitReadFrom()
+	c.record(c.readErr, err)
+	return
+}
+
+func (c *errorCallBackPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	n, err := c.PacketConn.WriteTo(b, addr)
-	if isTransferError(err) && c.writeErr != nil && c.writeErr.Load() == nil {
-		c.writeErr.Store(err)
-	}
+	c.record(c.writeErr, err)
 	return n, err
 }
 
-func (c *errorCallbackPacketConn) Upstream() any {
+func (c *errorCallBackPacketConn) Upstream() any {
 	return c.PacketConn
 }
 
 func NewErrorCallBackPacketConn(pc C.PacketConn, readErr, writeErr *atomic.TypedValue[error]) C.PacketConn {
-	return &errorCallbackPacketConn{
-		PacketConn: pc,
-		readErr:    readErr,
-		writeErr:   writeErr,
-	}
+	return &errorCallBackPacketConn{PacketConn: pc, readErr: readErr, writeErr: writeErr}
 }

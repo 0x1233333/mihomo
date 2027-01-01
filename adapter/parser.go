@@ -118,6 +118,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
 			break
 		}
 		proxy, err = outbound.NewShadowQuic(*shadowQuicOption)
+	case "tsubasa":
+		tsubasaOption := &outbound.TsubasaOption{BasicOption: basicOption, UDP: true}
+		err = decoder.Decode(mapping, tsubasaOption)
+		if err != nil {
+			break
+		}
+		proxy, err = outbound.NewTsubasa(*tsubasaOption)
 	case "gost-relay":
 		relayOption := &outbound.GostRelayOption{BasicOption: basicOption}
 		err = decoder.Decode(mapping, relayOption)
@@ -195,6 +202,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
 			break
 		}
 		proxy, err = outbound.NewTrustTunnel(*trustTunnelOption)
+	case "naive":
+		naiveOption := &outbound.NaiveOption{BasicOption: basicOption}
+		err = decoder.Decode(mapping, naiveOption)
+		if err != nil {
+			break
+		}
+		proxy, err = outbound.NewNaive(*naiveOption)
 	case "openvpn":
 		openVPNOption := &outbound.OpenVPNOption{BasicOption: basicOption}
 		err = decoder.Decode(mapping, openVPNOption)
@@ -233,15 +247,17 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
 
 	if muxMapping, muxExist := mapping["smux"].(map[string]any); muxExist {
 		muxOption := &outbound.SingMuxOption{}
-		err = decoder.Decode(muxMapping, muxOption)
-		if err != nil {
+		if err := decoder.Decode(muxMapping, muxOption); err != nil {
+			_ = proxy.Close()
 			return nil, err
 		}
 		if muxOption.Enabled {
-			proxy, err = outbound.NewSingMux(*muxOption, proxy)
+			wrapped, err := outbound.NewSingMux(*muxOption, proxy)
 			if err != nil {
+				_ = proxy.Close()
 				return nil, err
 			}
+			proxy = wrapped
 		}
 	}
 
